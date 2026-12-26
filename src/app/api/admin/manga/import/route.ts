@@ -14,6 +14,44 @@ function toSlug(str: string) {
     .replace(/-+/g, "-");
 }
 
+function extractChapterNumbers(html: string): number[] {
+  // 1. Reconstituer le flux RSC de Next.js en déséchappant les chaînes
+  let rscData = "";
+  for (const m of html.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)) {
+    try {
+      rscData += JSON.parse(m[1]);
+    } catch {
+      // ignorer les chunks non conformes
+    }
+  }
+
+  // 2. Récupérer l'ID de référence des chapitres (ex: "chapters":"$@4b" -> "4b")
+  const refMatch = rscData.match(/"chapters":"\$@([a-z0-9]+)"/i);
+  if (refMatch) {
+    const chunkId = refMatch[1];
+    const arrayMatch = rscData.match(
+      new RegExp(`(?:^|\\n)${chunkId}:(\\[[^\\n]*\\])(?:\\n|$)`)
+    );
+    if (arrayMatch) {
+      try {
+        const chapters = JSON.parse(arrayMatch[1]) as Array<{ number?: string }>;
+        return chapters
+          .map((c) => Number(c.number))
+          .filter((n) => !Number.isNaN(n));
+      } catch {
+        // fallback ci-dessous si besoin
+      }
+    }
+  }
+
+  // 3. Fallback RegExp si le format diffère
+  return [
+    ...html.matchAll(
+      /\\"number\\":\\"(\d+(?:\.\d+)?)\\",\\"title\\":\\".*?\\",\\"updatedAt\\":\\"[^"]*\\",\\"previewImage\\":/g
+    ),
+  ].map((m) => Number(m[1]));
+}
+
 async function getDernierChapitreFromManga(manga: any): Promise<number | null> {
   const candidates: string[] = [];
 
@@ -24,15 +62,22 @@ async function getDernierChapitreFromManga(manga: any): Promise<number | null> {
   if (Array.isArray(manga.synonyms)) {
     for (const syn of manga.synonyms) {
       if (syn?.name) {
-        candidates.push(syn.name);
+        candidates.push(syn.name.replace(/'/g, ""));
       }
     }
   }
 
-  for (const name of candidates) {
-    const slug = toSlug(name);
-    const url = `https://scansfr.com/manga/${slug}`;
+  for (let name of candidates) {
+    
+    if (name === "Hero Killer") {
+      name = "Hero Killer 2";
+    }
 
+    const slug = toSlug(name);
+    const url = `https://aniverse.fr/manga/${slug}`;
+    if(!slug) continue;
+
+    console.log(url)
     try {
       const response = await fetch(url, {
         headers: {
@@ -44,16 +89,30 @@ async function getDernierChapitreFromManga(manga: any): Promise<number | null> {
       if (!response.ok) continue;
 
       const html = await response.text();
+      // const matches = [
+      //   ...html.matchAll(
+      //     /\\"number\\":\\"(\d+(?:\.\d+)?)\\",\\"title\\":\\"[^"]*\\",\\"updatedAt\\":\\"[^"]*\\",\\"previewImage\\":\\"https:\/\/cdn\.onefy\.me\/t\/manga\/[^"]*chapter-thumbs/g
+      //     // /<span\b[^>]*class=["'][^"']*\bwhitespace-nowrap\s+text-sm\s+font-semibold\s[^"']*["'][^>]*>\s*chapitre\s+(\d+(?:\.\d+)?)/gi
+      //   )
+      // ];
 
-      const match = html.match(
-        /<a[^>]*class="[^"]*\bbg-cyan-600\b[^"]*"[^>]*href="([^"]+)"/
-      );
+      const numbers = extractChapterNumbers(html);
+      if (!numbers.length) continue;
 
-      if (!match) continue;
-
-      const chapitre = Number(match[1].split("/").pop());
-
+      const chapitre = Math.max(...numbers);
+      console.log(`Dernier chapitre trouvé pour ${name}: ${chapitre}`);
       return chapitre;
+
+
+      // console.log("Chapitres trouvés :", matches.map(m => m[1]));
+
+      // if (!matches.length) continue;
+
+      // const chapitre = Math.max(...matches.map(m => Number(m[1])));
+
+      // console.log(`Dernier chapitre trouvé pour ${name}: ${chapitre}`);
+
+      // return chapitre;
     } catch {
       continue;
     }
